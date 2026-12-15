@@ -95,10 +95,11 @@ export function guessStatus(insights) {
   return "open";
 }
 
-export function normalizeAssignments(raw, validIds, existingThemes) {
+export function normalizeAssignments(raw, validIds, existingThemes, existingPersonas) {
   const out = {};
   const list = Array.isArray(raw && raw.calls) ? raw.calls : [];
   const themeLookup = new Map(existingThemes.map((t) => [t.toLowerCase(), t]));
+  const personaLookup = new Map((existingPersonas || []).map((p) => [p.toLowerCase(), p]));
   for (const c of list) {
     if (!c || !validIds.has(c.id)) continue;
     const themes = (Array.isArray(c.themes) ? c.themes : [])
@@ -122,7 +123,20 @@ export function normalizeAssignments(raw, validIds, existingThemes) {
         why_finexer: deDash(x.why_finexer).slice(0, 180),
       }))
       .slice(0, 6);
-    out[c.id] = { themes, industry, products, competitors };
+    /* Persona: the archetype this client belongs to. Reused verbatim when
+       one already exists, so the same kind of buyer does not end up under
+       three near-identical names. */
+    let persona = deDash(c.persona).slice(0, 48);
+    if (persona) {
+      persona = personaLookup.get(persona.toLowerCase()) || persona;
+      if (!personaLookup.has(persona.toLowerCase())) {
+        personaLookup.set(persona.toLowerCase(), persona);
+      }
+    }
+    const role = deDash(c.role).slice(0, 48);
+    const does = deDash(c.does).slice(0, 120);
+
+    out[c.id] = { themes, industry, products, competitors, persona, role, does };
   }
   return out;
 }
@@ -132,6 +146,8 @@ export function assembleReport(rows, cache) {
   const themesMap = new Map();
   const compsMap = new Map();
   const indMap = new Map();
+  const personaMap = new Map();
+  let personaPending = 0;
   const productCounts = Object.fromEntries(PRODUCTS.map((p) => [p, 0]));
   let notStated = 0;
   const statusCounts = {};
@@ -193,6 +209,35 @@ export function assembleReport(rows, cache) {
     const prods = entry.products || [];
     if (!prods.length) notStated++;
     for (const p of prods) productCounts[p]++;
+
+    /* Personas. A call classified before personas existed has none yet and
+       is counted as pending rather than dropped into a junk bucket. */
+    if (!entry.persona) {
+      personaPending++;
+    } else {
+      if (!personaMap.has(entry.persona)) {
+        personaMap.set(entry.persona, {
+          name: entry.persona,
+          count: 0,
+          does: [],
+          roles: {},
+          industries: {},
+          products: {},
+          topics: {},
+          clients: [],
+        });
+      }
+      const pm = personaMap.get(entry.persona);
+      pm.count++;
+      pm.clients.push(client);
+      if (entry.does && pm.does.length < 3 && !pm.does.includes(entry.does)) {
+        pm.does.push(entry.does);
+      }
+      if (entry.role) pm.roles[entry.role] = (pm.roles[entry.role] || 0) + 1;
+      pm.industries[ind] = (pm.industries[ind] || 0) + 1;
+      for (const p of prods) pm.products[p] = (pm.products[p] || 0) + 1;
+      for (const t of entry.themes || []) pm.topics[t] = (pm.topics[t] || 0) + 1;
+    }
   }
 
   const issues = [...themesMap.values()].sort((a, b) => b.count - a.count);
@@ -218,6 +263,26 @@ export function assembleReport(rows, cache) {
   );
   if (notStated) products.push({ name: "Not stated on the call", count: notStated });
 
+  const rank = (obj, limit) =>
+    Object.entries(obj)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([name, count]) => ({ name, count }));
+
+  const personas = [...personaMap.values()]
+    .map((pm) => ({
+      name: pm.name,
+      count: pm.count,
+      does: pm.does,
+      roles: rank(pm.roles, 4),
+      industries: rank(pm.industries, 3),
+      products: rank(pm.products, 4),
+      topics: rank(pm.topics, 5),
+      converted: pm.clients.filter((c) => c.status === "converted").length,
+      clients: pm.clients,
+    }))
+    .sort((a, b) => b.count - a.count);
+
   return {
     generatedAt: Date.now(),
     totalCalls: rows.length,
@@ -227,12 +292,14 @@ export function assembleReport(rows, cache) {
     issues,
     alternatives,
     industries,
+    personas,
+    personaPending,
   };
 }
 
 /* ---------------- AI assignment for NEW calls only ---------------- */
 
-function buildAssignPrompt(blocks, existingThemes) {
+function buildAssignPrompt(blocks, existingThemes, existingPersonas) {
   return `You are classifying decoded sales intro calls for Finexer, a UK FCA-authorised open banking infrastructure provider (Data/AIS, Payments/PIS, Verification, data Enrichment). Each CALL block below is one prospective client.
 
 For EVERY call, assign:
@@ -244,6 +311,9 @@ For EVERY call, assign:
    - "relationship": exactly one of ${JSON.stringify(RELATIONSHIPS)}
    - "why_alternative": under 20 words, in the client's terms, why they use or looked at that alternative, or what pushed them away from it. "" if the text does not say.
    - "why_finexer": under 20 words, what drew them toward Finexer in this comparison (their words: pricing clarity, coverage, agent licence, sandbox, support). "" if the text does not say. Never invent.
+5. "persona": the buyer archetype this client belongs to, as a short label of at most 6 words describing the KIND of company and what they are building, not this one company. Good: "Proptech platform automating rent reconciliation", "Bookkeeping software adding bank feeds". Bad: a company name, a job title alone, a vague label like "Fintech". REUSE a name from EXISTING PERSONAS verbatim whenever the client fits it; only invent a new one when none fits. Several clients should share a persona.
+6. "role": the job the person on the call does at that company, in at most 5 words, as the block indicates (for example "Founder", "CTO", "Head of Operations", "Product lead"). "" if the block does not say. Never guess from the company type.
+7. "does": what that company actually does, under 15 words, plainly. For example "Builds forecasting software for restaurant groups".
 
 Hard rules:
 - Respond with ONLY one valid JSON object. No markdown fences, no commentary.
@@ -251,10 +321,13 @@ Hard rules:
 - Ground everything strictly in the blocks. Never invent competitors, reasons, or themes for a call that has none.
 - Exclude Finexer itself from competitors.
 
-Return exactly: {"calls":[{"id":"...","themes":[],"industry":"...","products":[],"competitors":[]}]}
+Return exactly: {"calls":[{"id":"...","themes":[],"industry":"...","products":[],"competitors":[],"persona":"...","role":"...","does":"..."}]}
 
 EXISTING THEMES:
 ${existingThemes.length ? existingThemes.map((t) => "- " + t).join("\n") : "(none yet)"}
+
+EXISTING PERSONAS:
+${existingPersonas && existingPersonas.length ? existingPersonas.map((p) => "- " + p).join("\n") : "(none yet)"}
 
 CALLS:
 ${blocks.join("\n\n")}`;
@@ -351,13 +424,19 @@ export const handler = async (event) => {
   const existingThemes = [
     ...new Set(Object.values(cache.byCall).flatMap((e) => e.themes || [])),
   ];
-  const newRows = done.filter((r) => !cache.byCall[r.id]);
+  const existingPersonas = [
+    ...new Set(Object.values(cache.byCall).map((e) => e.persona).filter(Boolean)),
+  ];
+  /* A call needs the AI when it has never been classified, and also when it
+     was classified before personas existed. Both are backfilled the same
+     way, a batch per run, so the older calls catch up without one huge job. */
+  const newRows = done.filter((r) => !cache.byCall[r.id] || !cache.byCall[r.id].persona);
   const batch = newRows.slice(0, MAX_NEW_PER_RUN);
   let analyzedNow = 0;
   let provider = null;
 
   if (batch.length) {
-    const prompt = buildAssignPrompt(batch.map(callBlock), existingThemes);
+    const prompt = buildAssignPrompt(batch.map(callBlock), existingThemes, existingPersonas);
     let result;
     try {
       result = await generateJson(prompt, { maxOutputTokens: 6000 });
@@ -368,7 +447,8 @@ export const handler = async (event) => {
     const assigned = normalizeAssignments(
       result.raw,
       new Set(batch.map((r) => r.id)),
-      existingThemes
+      existingThemes,
+      existingPersonas
     );
     analyzedNow = Object.keys(assigned).length;
     Object.assign(cache.byCall, assigned);

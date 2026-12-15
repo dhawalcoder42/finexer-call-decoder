@@ -3,7 +3,7 @@ import {
   ArrowLeft, FileText, Trash2, Search, RefreshCw, Copy, Check,
   AlertTriangle, Loader2, Quote, Lightbulb, HelpCircle, TrendingUp, Clock,
   X, Inbox, Target, ShieldAlert, ListChecks, FileUp, Users, KeyRound,
-  LogOut, Plus, BookOpen, Download, Repeat, BarChart3, Building2
+  LogOut, Plus, BookOpen, Download, Repeat, BarChart3, Building2, UserSquare2
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ */
@@ -1371,6 +1371,249 @@ function intelToCsv(r) {
   return rows.map((row) => row.map(q).join(",")).join("\r\n");
 }
 
+/* ------------------------------------------------------------------ */
+/* Personas                                                            */
+/*                                                                     */
+/* The Intelligence report answers "what are people struggling with".  */
+/* This answers "who keeps turning up": the archetypes behind the      */
+/* calls, so a writer can aim a piece at one kind of buyer instead of  */
+/* at everyone. Same report, same cache, no extra AI cost.             */
+
+function personasToText(r) {
+  const lines = ["FINEXER CLIENT PERSONAS", ""];
+  for (const p of r.personas || []) {
+    lines.push(p.name.toUpperCase() + "  (" + p.count + " call" + (p.count > 1 ? "s" : "") + ")");
+    if (p.does.length) lines.push("  What they do: " + p.does.join(" | "));
+    if (p.roles.length) lines.push("  Who we speak to: " + p.roles.map((x) => x.name).join(", "));
+    if (p.industries.length) lines.push("  ICP: " + p.industries.map((x) => x.name + " (" + x.count + ")").join(", "));
+    if (p.products.length) lines.push("  Products: " + p.products.map((x) => x.name).join(", "));
+    if (p.topics.length) lines.push("  Topics they raise: " + p.topics.map((x) => x.name).join(", "));
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+function PersonasPanel({ api, showNotice, canEdit, onOpenCall }) {
+  const [report, setReport] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [openName, setOpenName] = useState(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const d = await api("/.netlify/functions/intelligence");
+        if (d && d.report) setReport(d.report);
+      } catch (e) {
+        if (e.status !== 401) showNotice(e.message);
+      }
+      setLoading(false);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const generate = async () => {
+    setBusy(true);
+    try {
+      const d = await api("/.netlify/functions/intelligence", {
+        method: "POST",
+        body: { action: "generate" },
+      });
+      setReport(d.report);
+      const left = d.report.pendingNew || 0;
+      showNotice(
+        left
+          ? (d.report.analyzedNow || 0) + " call" + ((d.report.analyzedNow || 0) === 1 ? "" : "s") +
+            " classified. " + left + " still to go, click again to carry on."
+          : "Personas are up to date."
+      );
+    } catch (e) {
+      showNotice(e.message);
+    }
+    setBusy(false);
+  };
+
+  const Meta = ({ label, children }) => (
+    <div style={{ display: "flex", gap: 10, alignItems: "baseline", marginTop: 7 }}>
+      <span style={{
+        fontFamily: F.mono, fontSize: 10, letterSpacing: "0.09em", color: C.faint,
+        textTransform: "uppercase", flexShrink: 0, width: 74, paddingTop: 2,
+      }}>{label}</span>
+      <div className="flex gap-1.5" style={{ flexWrap: "wrap", flex: 1, minWidth: 0 }}>{children}</div>
+    </div>
+  );
+
+  const Tag = ({ children, strong }) => (
+    <span style={{
+      fontFamily: F.mono, fontSize: 11, color: strong ? C.accent : C.muted,
+      background: strong ? C.accentSoft : "#F3F5F9",
+      border: "1px solid " + (strong ? C.accentLine : C.line),
+      borderRadius: 999, padding: "2px 9px", whiteSpace: "nowrap",
+    }}>{children}</span>
+  );
+
+  if (loading) {
+    return (
+      <div className="flex items-center gap-2" style={{ color: C.muted, fontSize: 13.5, padding: "40px 0" }}>
+        <Loader2 size={15} className="fcd-spin" /> Loading personas
+      </div>
+    );
+  }
+
+  const personas = (report && report.personas) || [];
+  const pending = (report && report.personaPending) || 0;
+
+  return (
+    <div>
+      <h2 style={{ fontFamily: F.display, fontSize: 22, fontWeight: 700, margin: "0 0 4px" }}>
+        Client personas
+      </h2>
+      <p style={{ fontSize: 13.5, color: C.muted, margin: "0 0 16px", lineHeight: 1.55 }}>
+        The kinds of buyer who keep turning up on these calls: what their
+        company does, who we actually speak to, which ICP they sit in, and the
+        topics they raise. Aim a piece of content at one of these rather than
+        at everyone.
+      </p>
+
+      <div className="flex items-center gap-2 mb-5" style={{ flexWrap: "wrap" }}>
+        {canEdit && (
+          <button className="fcd-btn flex items-center gap-2" style={btnPrimary} onClick={generate} disabled={busy}>
+            {busy ? <Loader2 size={14} className="fcd-spin" /> : <RefreshCw size={14} />}
+            {personas.length ? "Update personas" : "Build personas"}
+          </button>
+        )}
+        {personas.length > 0 && (
+          <button
+            className="fcd-btn flex items-center gap-2"
+            style={btnGhost}
+            onClick={() => downloadBlob(personasToText(report), "text/plain;charset=utf-8", "finexer-personas.txt")}
+          >
+            <Download size={13} /> Download
+          </button>
+        )}
+        {report && report.generatedAt && (
+          <span style={{ fontFamily: F.mono, fontSize: 11, color: C.faint }}>
+            updated {fmtDate(report.generatedAt)}
+          </span>
+        )}
+      </div>
+
+      {pending > 0 && (
+        <div className="rounded-xl mb-5" style={{ background: C.amberSoft, border: "1px solid #E7D5A8", padding: "12px 14px" }}>
+          <div style={{ fontSize: 13, color: C.ink, lineHeight: 1.55 }}>
+            {pending} decoded call{pending > 1 ? "s were" : " was"} classified before personas existed,
+            so {pending > 1 ? "they are" : "it is"} not in the list yet.
+            {canEdit ? " Click Update personas until this message goes, 20 calls at a time." : ""}
+          </div>
+        </div>
+      )}
+
+      {!personas.length ? (
+        <div className="rounded-xl" style={{ background: C.surface, border: "1px dashed " + C.line, padding: "28px 20px", textAlign: "center" }}>
+          <UserSquare2 size={22} style={{ color: C.faint, marginBottom: 8 }} />
+          <div style={{ fontSize: 14, color: C.ink, fontWeight: 600 }}>No personas yet</div>
+          <div style={{ fontSize: 13, color: C.muted, marginTop: 4, lineHeight: 1.55 }}>
+            {canEdit
+              ? "Click Build personas. It groups the decoded calls into buyer archetypes, 20 calls per click."
+              : "Ask an admin or writer to build them."}
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {personas.map((p, pi) => {
+            const open = openName === p.name;
+            return (
+              <div key={pi} className="rounded-xl" style={{ background: C.surface, border: "1px solid " + C.line, padding: "16px 18px" }}>
+                <div className="flex items-start gap-3">
+                  <span style={{
+                    fontFamily: F.mono, fontSize: 12, fontWeight: 700, color: "#fff",
+                    background: GRAD, borderRadius: 8, padding: "4px 9px", flexShrink: 0, marginTop: 1,
+                  }}>
+                    {p.count}
+                  </span>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: 15.5, fontWeight: 700, color: C.ink, lineHeight: 1.35 }}>
+                      {p.name}
+                    </div>
+                    {p.does.length > 0 && (
+                      <div style={{ fontSize: 13, color: C.muted, marginTop: 3, lineHeight: 1.55 }}>
+                        {p.does.join(" · ")}
+                      </div>
+                    )}
+                  </div>
+                  {p.converted > 0 && (
+                    <span style={{
+                      fontFamily: F.mono, fontSize: 10.5, fontWeight: 600, color: "#0D7A3E",
+                      background: "#E6F7EE", border: "1px solid #A8DFC0",
+                      borderRadius: 999, padding: "3px 9px", flexShrink: 0, whiteSpace: "nowrap",
+                    }}>
+                      {p.converted} converted
+                    </span>
+                  )}
+                </div>
+
+                <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid " + C.line }}>
+                  {p.roles.length > 0 && (
+                    <Meta label="Who">
+                      {p.roles.map((x, i) => <Tag key={i}>{x.name}{x.count > 1 ? " ×" + x.count : ""}</Tag>)}
+                    </Meta>
+                  )}
+                  {p.industries.length > 0 && (
+                    <Meta label="ICP">
+                      {p.industries.map((x, i) => <Tag key={i} strong>{x.name} ({x.count})</Tag>)}
+                    </Meta>
+                  )}
+                  {p.products.length > 0 && (
+                    <Meta label="Products">
+                      {p.products.map((x, i) => <Tag key={i}>{x.name}</Tag>)}
+                    </Meta>
+                  )}
+                  {p.topics.length > 0 && (
+                    <Meta label="Topics">
+                      {p.topics.map((x, i) => <Tag key={i}>{x.name} ({x.count})</Tag>)}
+                    </Meta>
+                  )}
+                </div>
+
+                <button
+                  className="fcd-btn"
+                  onClick={() => setOpenName(open ? null : p.name)}
+                  style={{
+                    ...btnGhost, marginTop: 11, padding: "5px 10px", fontSize: 12.5,
+                  }}
+                >
+                  {open ? "Hide the calls" : "Show the " + p.count + " call" + (p.count > 1 ? "s" : "")}
+                </button>
+
+                {open && (
+                  <div className="flex gap-2 mt-3" style={{ flexWrap: "wrap" }}>
+                    {p.clients.map((c, ci) => (
+                      <button
+                        key={ci}
+                        className="fcd-btn flex items-center gap-1.5"
+                        onClick={() => onOpenCall && onOpenCall(c.id)}
+                        title="Open this call"
+                        style={{
+                          background: C.bg, border: "1px solid " + C.line, borderRadius: 999,
+                          padding: "4px 10px", fontSize: 12.5, color: C.ink, cursor: "pointer",
+                        }}
+                      >
+                        {c.label}
+                        {c.isNew && <NewPill />}
+                        <DealChip status={c.status} manual={c.manual} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function IntelligencePanel({ api, showNotice, canEdit, onOpenCall }) {
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -2175,6 +2418,7 @@ export default function App() {
             { id: "library", label: "Library", icon: Inbox },
             { id: "faq", label: "Sales FAQ", icon: BookOpen },
             { id: "intel", label: "Intelligence", icon: BarChart3 },
+            { id: "personas", label: "Personas", icon: UserSquare2 },
             ...(me.role === "admin" ? [{ id: "team", label: "Team", icon: Users }] : []),
           ].map((t) => {
             const active = view === t.id;
@@ -2211,6 +2455,9 @@ export default function App() {
           <FaqPanel api={api} showNotice={showNotice} canEdit={canEdit} />
         ) : view === "intel" ? (
           <IntelligencePanel api={api} showNotice={showNotice} canEdit={canEdit}
+            onOpenCall={(id) => { setView("library"); setSelectedId(id); }} />
+        ) : view === "personas" ? (
+          <PersonasPanel api={api} showNotice={showNotice} canEdit={canEdit}
             onOpenCall={(id) => { setView("library"); setSelectedId(id); }} />
         ) : selectedLight ? (
           /* ======================= DETAIL VIEW ======================= */
