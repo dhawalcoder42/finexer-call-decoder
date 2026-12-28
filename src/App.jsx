@@ -3,7 +3,7 @@ import {
   ArrowLeft, FileText, Trash2, Search, RefreshCw, Copy, Check,
   AlertTriangle, Loader2, Quote, Lightbulb, HelpCircle, TrendingUp, Clock,
   X, Inbox, Target, ShieldAlert, ListChecks, FileUp, Users, KeyRound,
-  LogOut, Plus, BookOpen, Download, Repeat, BarChart3, Building2, UserSquare2
+  LogOut, Plus, BookOpen, Download, Repeat, BarChart3, Building2, UserSquare2, BadgeCheck
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ */
@@ -1614,6 +1614,443 @@ function PersonasPanel({ api, showNotice, canEdit, onOpenCall }) {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Real ICP personas                                                   */
+/*                                                                     */
+/* The Personas tab infers archetypes from call transcripts, so it is  */
+/* only ever as real as the calls. This tab is the opposite: it starts */
+/* from customers who actually converted and whose stories are on      */
+/* finexer.com or on file, then matches the live call library back     */
+/* onto them with a score. Writers get real problems and real quotes,  */
+/* plus how much of the current pipeline looks like each one.          */
+
+const EVIDENCE = {
+  published: { label: "Published story", tone: "ok" },
+  form: { label: "Spotlight form on file", tone: "warn" },
+  profile: { label: "No story yet", tone: "flat" },
+};
+
+function realIcpToCsv(icps) {
+  const q = (s) => '"' + String(s == null ? "" : s).replace(/"/g, '""') + '"';
+  const rows = [[
+    "Section", "ICP", "Name", "Sector / Role", "Uses / Searches for",
+    "Problem faced", "What they wanted", "Why Finexer", "Quote", "Said by",
+    "Match %", "Deal status", "Evidence", "Source",
+  ]];
+  for (const icp of icps) {
+    for (const c of icp.clients || []) {
+      const first = (c.quotes || [])[0];
+      rows.push([
+        "Real client", icp.name, c.name, c.sector, c.uses,
+        c.problem || (c.note || ""), c.sought, c.whyFinexer,
+        first ? first.text : "", first ? first.who + ", " + first.title : "",
+        "", "", (EVIDENCE[c.evidence] || {}).label || c.evidence, c.source,
+      ]);
+      for (const extra of (c.quotes || []).slice(1)) {
+        rows.push([
+          "Quote", icp.name, c.name, "", "", "", "", "",
+          extra.text, extra.who + ", " + extra.title, "", "", "", c.source,
+        ]);
+      }
+    }
+    for (const r of icp.roles || []) {
+      rows.push(["Buyer role", icp.name, r.title, "", r.searches, "", "", "", "", "", "", "", "", ""]);
+    }
+    for (const m of icp.matches || []) {
+      rows.push([
+        "Pipeline match", icp.name, m.name, m.persona || "", (m.products || []).join(" + "),
+        m.does || "", "", m.why, "", "", m.score + "%", m.status || "open", "Decoded call", "",
+      ]);
+    }
+  }
+  return rows.map((row) => row.map(q).join(",")).join("\r\n");
+}
+
+function realIcpToText(icps) {
+  const L = ["FINEXER REAL ICP PERSONAS", "Built from converted customers, not from call transcripts.", ""];
+  for (const icp of icps) {
+    L.push("=".repeat(60), icp.name.toUpperCase(), "=".repeat(60), icp.summary, "");
+    L.push("REAL CLIENTS");
+    for (const c of icp.clients || []) {
+      L.push("  " + c.name + " (" + c.sector + ")");
+      L.push("    Uses: " + c.uses);
+      if (c.problem) L.push("    Problem: " + c.problem);
+      if (c.sought) L.push("    Wanted: " + c.sought);
+      if (c.whyFinexer) L.push("    Why Finexer: " + c.whyFinexer);
+      for (const qt of c.quotes || []) L.push("    \"" + qt.text + "\" - " + qt.who + ", " + qt.title);
+      if (c.note) L.push("    NOTE: " + c.note);
+      if (c.compliance) L.push("    COMPLIANCE: " + c.compliance);
+      L.push("");
+    }
+    L.push("WHO SEARCHES FOR OPEN BANKING HERE");
+    for (const r of icp.roles || []) L.push("  " + r.title + " - " + r.searches);
+    L.push("", "CONTENT ANGLE", "  Named: " + icp.contentAngle.named, "  Anonymised: " + icp.contentAngle.anonymised, "");
+    if ((icp.matches || []).length) {
+      L.push("PIPELINE MATCHES (" + icp.matches.length + ")");
+      for (const m of icp.matches) L.push("  " + m.score + "%  " + m.name + (m.why ? "  [" + m.why + "]" : ""));
+      L.push("");
+    }
+  }
+  return L.join("\n");
+}
+
+function AccuracyBar({ score }) {
+  const tone = score >= 85 ? C.accent : score >= 70 ? "#2E7D52" : C.amber;
+  return (
+    <div className="flex items-center gap-2" style={{ minWidth: 92 }}>
+      <div style={{ width: 46, height: 5, borderRadius: 999, background: C.line, overflow: "hidden", flexShrink: 0 }}>
+        <div style={{ width: score + "%", height: "100%", background: tone, borderRadius: 999 }} />
+      </div>
+      <span style={{ fontFamily: F.mono, fontSize: 11, color: tone, fontWeight: 600 }}>{score}%</span>
+    </div>
+  );
+}
+
+function EvidencePill({ kind }) {
+  const e = EVIDENCE[kind] || EVIDENCE.profile;
+  const map = {
+    ok: { fg: "#2E7D52", bg: "#E8F5EE", bd: "#BFE0CD" },
+    warn: { fg: C.amber, bg: C.amberSoft, bd: "#E7D5A8" },
+    flat: { fg: C.faint, bg: "#F3F5F9", bd: C.line },
+  };
+  const s = map[e.tone];
+  return (
+    <span style={{
+      fontFamily: F.mono, fontSize: 10, letterSpacing: "0.04em", color: s.fg,
+      background: s.bg, border: "1px solid " + s.bd, borderRadius: 999,
+      padding: "2px 8px", whiteSpace: "nowrap",
+    }}>{e.label}</span>
+  );
+}
+
+function RealIcpPanel({ api, showNotice, onOpenCall }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [open, setOpen] = useState(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const d = await api("/.netlify/functions/real-icp");
+        setData(d);
+        if (d && d.icps && d.icps.length) setOpen(d.icps[0].id);
+      } catch (e) {
+        if (e.status !== 401) showNotice(e.message);
+      }
+      setLoading(false);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (loading) {
+    return (
+      <div className="flex items-center gap-2" style={{ color: C.muted, fontSize: 13.5, padding: "40px 0" }}>
+        <Loader2 size={15} className="fcd-spin" /> Loading real ICPs
+      </div>
+    );
+  }
+
+  const icps = (data && data.icps) || [];
+  const stats = (data && data.stats) || {};
+
+  const Stat = ({ n, label }) => (
+    <div style={{ paddingRight: 22, borderRight: "1px solid " + C.line, marginRight: 22 }}>
+      <div style={{ fontFamily: F.display, fontSize: 21, fontWeight: 700, color: C.ink, lineHeight: 1.1 }}>{n}</div>
+      <div style={{ fontFamily: F.mono, fontSize: 10, letterSpacing: "0.08em", color: C.faint, textTransform: "uppercase", marginTop: 3 }}>{label}</div>
+    </div>
+  );
+
+  return (
+    <div>
+      <div className="flex items-start justify-between gap-3" style={{ flexWrap: "wrap" }}>
+        <div style={{ minWidth: 260, flex: 1 }}>
+          <h2 style={{ fontFamily: F.display, fontSize: 22, fontWeight: 700, margin: "0 0 4px" }}>
+            Real ICP personas
+          </h2>
+          <p style={{ fontSize: 13, color: C.muted, margin: 0, maxWidth: 640, lineHeight: 1.55 }}>
+            Built from customers who actually converted, with their own words. The Personas tab infers
+            archetypes from call transcripts; this one starts from signed clients and matches the call
+            library back onto them.
+          </p>
+        </div>
+        <div className="flex gap-1.5" style={{ flexShrink: 0 }}>
+          <button
+            className="fcd-btn-ghost"
+            onClick={() => downloadBlob(realIcpToCsv(icps), "text/csv;charset=utf-8", "Finexer-Real-ICP-Personas.csv")}
+          >
+            <Download size={13} /> Excel (CSV)
+          </button>
+          <button
+            className="fcd-btn-ghost"
+            onClick={() => downloadBlob(realIcpToText(icps), "text/plain;charset=utf-8", "Finexer-Real-ICP-Personas.txt")}
+          >
+            <Download size={13} /> Text
+          </button>
+        </div>
+      </div>
+
+      <div className="flex items-center" style={{ marginTop: 18, flexWrap: "wrap", rowGap: 12 }}>
+        <Stat n={stats.icps || 0} label="Real ICPs" />
+        <Stat n={stats.clients || 0} label="Converted clients" />
+        <Stat n={stats.callsClassified || 0} label="Calls classified" />
+        <div>
+          <div style={{ fontFamily: F.display, fontSize: 21, fontWeight: 700, color: C.ink, lineHeight: 1.1 }}>
+            {icps.reduce((n, i) => n + (i.matches || []).length, 0)}
+          </div>
+          <div style={{ fontFamily: F.mono, fontSize: 10, letterSpacing: "0.08em", color: C.faint, textTransform: "uppercase", marginTop: 3 }}>
+            Pipeline matches
+          </div>
+        </div>
+      </div>
+
+      {stats.unclassified ? (
+        <div style={{
+          marginTop: 16, background: C.amberSoft, border: "1px solid #E7D5A8",
+          borderRadius: 10, padding: "10px 13px", fontSize: 12.5, color: C.amber, lineHeight: 1.5,
+        }}>
+          {stats.unclassified} decoded call{stats.unclassified === 1 ? " is" : "s are"} not classified yet, so
+          {stats.unclassified === 1 ? " it is" : " they are"} missing from the matches below. Open the Personas
+          tab and click Build / Update personas to include {stats.unclassified === 1 ? "it" : "them"}.
+        </div>
+      ) : null}
+
+      <div style={{ marginTop: 22, display: "grid", gap: 14 }}>
+        {icps.map((icp) => {
+          const isOpen = open === icp.id;
+          const withStory = (icp.clients || []).filter((c) => c.evidence !== "profile").length;
+          return (
+            <div key={icp.id} style={{
+              background: C.surface, border: "1px solid " + C.line, borderRadius: 14, overflow: "hidden",
+            }}>
+              <button
+                onClick={() => setOpen(isOpen ? null : icp.id)}
+                style={{
+                  width: "100%", textAlign: "left", padding: "15px 17px", background: "none",
+                  border: "none", cursor: "pointer", display: "block",
+                }}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="flex items-center gap-2" style={{ flexWrap: "wrap" }}>
+                      <span style={{
+                        width: 7, height: 7, borderRadius: 999, background: GRAD, flexShrink: 0,
+                      }} />
+                      <span style={{ fontFamily: F.display, fontSize: 16, fontWeight: 700, color: C.ink }}>
+                        {icp.name}
+                      </span>
+                      <span style={{
+                        fontFamily: F.mono, fontSize: 10.5, color: C.accent, background: C.accentSoft,
+                        border: "1px solid " + C.accentLine, borderRadius: 999, padding: "1px 8px",
+                      }}>
+                        {(icp.clients || []).length} client{(icp.clients || []).length === 1 ? "" : "s"}
+                      </span>
+                      {(icp.matches || []).length ? (
+                        <span style={{
+                          fontFamily: F.mono, fontSize: 10.5, color: C.muted, background: "#F3F5F9",
+                          border: "1px solid " + C.line, borderRadius: 999, padding: "1px 8px",
+                        }}>
+                          {(icp.matches || []).length} in pipeline
+                        </span>
+                      ) : null}
+                    </div>
+                    <p style={{ fontSize: 12.8, color: C.muted, margin: "7px 0 0", lineHeight: 1.55, paddingLeft: 15 }}>
+                      {icp.summary}
+                    </p>
+                    <div className="flex gap-1.5" style={{ flexWrap: "wrap", marginTop: 9, paddingLeft: 15 }}>
+                      {(icp.clients || []).map((c) => (
+                        <span key={c.name} style={{
+                          fontFamily: F.mono, fontSize: 11,
+                          color: c.evidence === "profile" ? C.faint : C.ink,
+                          background: c.evidence === "profile" ? "#F8F9FC" : "#F3F5F9",
+                          border: "1px solid " + C.line, borderRadius: 999, padding: "2px 9px",
+                        }}>{c.name}</span>
+                      ))}
+                    </div>
+                  </div>
+                  <span style={{ fontSize: 11, color: C.faint, fontFamily: F.mono, flexShrink: 0, paddingTop: 3 }}>
+                    {isOpen ? "Hide" : "Open"}
+                  </span>
+                </div>
+              </button>
+
+              {isOpen ? (
+                <div style={{ borderTop: "1px solid " + C.line, padding: "16px 17px", background: "#FCFDFF" }}>
+
+                  {/* clients */}
+                  <SubHead>Real clients, real problems</SubHead>
+                  <div style={{ display: "grid", gap: 11 }}>
+                    {(icp.clients || []).map((c) => (
+                      <div key={c.name} style={{
+                        background: C.surface, border: "1px solid " + C.line, borderRadius: 11, padding: "12px 14px",
+                      }}>
+                        <div className="flex items-center gap-2" style={{ flexWrap: "wrap" }}>
+                          <span style={{ fontWeight: 700, fontSize: 14, color: C.ink }}>{c.name}</span>
+                          <span style={{ fontSize: 12, color: C.faint }}>{c.sector}</span>
+                          <EvidencePill kind={c.evidence} />
+                        </div>
+                        <Field label="Uses">{c.uses}</Field>
+                        {c.problem ? <Field label="Problem">{c.problem}</Field> : null}
+                        {c.sought ? <Field label="Wanted">{c.sought}</Field> : null}
+                        {c.whyFinexer ? <Field label="Why us">{c.whyFinexer}</Field> : null}
+                        {(c.quotes || []).map((qt, i) => (
+                          <div key={i} style={{
+                            marginTop: 9, background: C.quoteBg, borderLeft: "3px solid " + C.accentLine,
+                            borderRadius: "0 8px 8px 0", padding: "9px 12px",
+                          }}>
+                            <div style={{ fontSize: 13, color: C.ink, lineHeight: 1.55, fontStyle: "italic" }}>
+                              "{qt.text}"
+                            </div>
+                            <div style={{ fontFamily: F.mono, fontSize: 10.5, color: C.faint, marginTop: 5 }}>
+                              {qt.who} · {qt.title}
+                            </div>
+                          </div>
+                        ))}
+                        {c.note ? (
+                          <div style={{
+                            marginTop: 9, fontSize: 12, color: C.amber, background: C.amberSoft,
+                            border: "1px solid #E7D5A8", borderRadius: 8, padding: "7px 10px", lineHeight: 1.5,
+                          }}>{c.note}</div>
+                        ) : null}
+                        {c.compliance ? (
+                          <div style={{
+                            marginTop: 7, fontSize: 12, color: C.red, background: C.redSoft,
+                            border: "1px solid #F0CFC9", borderRadius: 8, padding: "7px 10px", lineHeight: 1.5,
+                          }}>
+                            <strong>Compliance:</strong> {c.compliance}
+                          </div>
+                        ) : null}
+                        {c.source ? (
+                          <a href={c.source} target="_blank" rel="noopener noreferrer" style={{
+                            display: "inline-block", marginTop: 8, fontFamily: F.mono, fontSize: 10.5,
+                            color: C.accent, textDecoration: "none", borderBottom: "1px solid " + C.accentLine,
+                          }}>Customer story</a>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* roles */}
+                  <SubHead>Who actually searches for Open Banking here</SubHead>
+                  <div style={{ display: "grid", gap: 7 }}>
+                    {(icp.roles || []).map((r) => (
+                      <div key={r.title} className="flex gap-3" style={{
+                        background: C.surface, border: "1px solid " + C.line, borderRadius: 10,
+                        padding: "9px 12px", flexWrap: "wrap",
+                      }}>
+                        <span style={{ fontWeight: 600, fontSize: 12.8, color: C.ink, minWidth: 210, flexShrink: 0 }}>
+                          {r.title}
+                        </span>
+                        <span style={{ fontSize: 12.5, color: C.muted, flex: 1, minWidth: 220, lineHeight: 1.5 }}>
+                          {r.searches}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* content angle */}
+                  <SubHead>Content angle</SubHead>
+                  <div style={{ display: "grid", gap: 9 }}>
+                    <AngleCard tag="Named" text={icp.contentAngle.named} />
+                    <AngleCard tag="Anonymised" text={icp.contentAngle.anonymised} />
+                  </div>
+
+                  {/* matches */}
+                  <SubHead>
+                    Pipeline matching this ICP{" "}
+                    <span style={{ fontFamily: F.mono, fontSize: 10.5, color: C.faint, fontWeight: 400 }}>
+                      ({(icp.matches || []).length} call{(icp.matches || []).length === 1 ? "" : "s"} at {stats.matchFloor || 55}% or above)
+                    </span>
+                  </SubHead>
+                  {(icp.matches || []).length ? (
+                    <div style={{ display: "grid", gap: 5 }}>
+                      {(icp.matches || []).map((m) => (
+                        <button
+                          key={m.id}
+                          onClick={() => onOpenCall && onOpenCall(m.id)}
+                          style={{
+                            display: "flex", alignItems: "center", gap: 12, width: "100%", textAlign: "left",
+                            background: C.surface, border: "1px solid " + C.line, borderRadius: 10,
+                            padding: "9px 12px", cursor: "pointer", flexWrap: "wrap",
+                          }}
+                        >
+                          <AccuracyBar score={m.score} />
+                          <span style={{ fontWeight: 600, fontSize: 13, color: C.ink, minWidth: 130 }}>{m.name}</span>
+                          <span style={{ fontFamily: F.mono, fontSize: 11, color: C.faint, flex: 1, minWidth: 180 }}>
+                            {m.why}
+                          </span>
+                          {m.status ? (
+                            <span style={{
+                              fontFamily: F.mono, fontSize: 10, color: C.muted, background: "#F3F5F9",
+                              border: "1px solid " + C.line, borderRadius: 999, padding: "1px 7px",
+                            }}>{m.status}</span>
+                          ) : null}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p style={{ fontSize: 12.5, color: C.faint, margin: 0 }}>
+                      No decoded call matches this ICP yet.
+                    </p>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function SubHead({ children }) {
+  return (
+    <div style={{
+      fontFamily: F.mono, fontSize: 10.5, letterSpacing: "0.09em", color: C.faint,
+      textTransform: "uppercase", margin: "18px 0 9px",
+    }}>{children}</div>
+  );
+}
+
+function Field({ label, children }) {
+  return (
+    <div className="flex gap-2.5" style={{ marginTop: 7, alignItems: "baseline", flexWrap: "wrap" }}>
+      <span style={{
+        fontFamily: F.mono, fontSize: 10, letterSpacing: "0.08em", color: C.faint,
+        textTransform: "uppercase", width: 58, flexShrink: 0,
+      }}>{label}</span>
+      <span style={{ fontSize: 12.8, color: C.muted, flex: 1, minWidth: 200, lineHeight: 1.55 }}>{children}</span>
+    </div>
+  );
+}
+
+function AngleCard({ tag, text }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div style={{
+      background: C.surface, border: "1px solid " + C.line, borderRadius: 10, padding: "10px 12px",
+    }}>
+      <div className="flex items-center justify-between gap-2">
+        <span style={{
+          fontFamily: F.mono, fontSize: 10, letterSpacing: "0.08em", color: C.accent,
+          background: C.accentSoft, border: "1px solid " + C.accentLine, borderRadius: 999,
+          padding: "1px 8px", textTransform: "uppercase",
+        }}>{tag}</span>
+        <button
+          className="fcd-btn-ghost"
+          style={{ padding: "3px 8px", fontSize: 11 }}
+          onClick={async () => {
+            const ok = await copyToClipboard(text);
+            if (ok) { setCopied(true); setTimeout(() => setCopied(false), 1400); }
+          }}
+        >
+          {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <p style={{ fontSize: 12.8, color: C.ink, margin: "8px 0 0", lineHeight: 1.6 }}>{text}</p>
+    </div>
+  );
+}
+
 function IntelligencePanel({ api, showNotice, canEdit, onOpenCall }) {
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -2419,6 +2856,7 @@ export default function App() {
             { id: "faq", label: "Sales FAQ", icon: BookOpen },
             { id: "intel", label: "Intelligence", icon: BarChart3 },
             { id: "personas", label: "Personas", icon: UserSquare2 },
+            { id: "realicp", label: "Real ICP", icon: BadgeCheck },
             ...(me.role === "admin" ? [{ id: "team", label: "Team", icon: Users }] : []),
           ].map((t) => {
             const active = view === t.id;
@@ -2458,6 +2896,9 @@ export default function App() {
             onOpenCall={(id) => { setView("library"); setSelectedId(id); }} />
         ) : view === "personas" ? (
           <PersonasPanel api={api} showNotice={showNotice} canEdit={canEdit}
+            onOpenCall={(id) => { setView("library"); setSelectedId(id); }} />
+        ) : view === "realicp" ? (
+          <RealIcpPanel api={api} showNotice={showNotice}
             onOpenCall={(id) => { setView("library"); setSelectedId(id); }} />
         ) : selectedLight ? (
           /* ======================= DETAIL VIEW ======================= */
